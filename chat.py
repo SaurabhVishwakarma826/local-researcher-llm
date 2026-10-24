@@ -20,7 +20,7 @@ import sys
 
 import requests
 
-from app import config, llm, retrieve, tokens
+from app import citecheck, config, llm, rag, retrieve, tokens
 from app.longterm import LongTermMemory
 from app.memory import Memory
 from app.prompt import sanitize
@@ -30,7 +30,8 @@ from app.rewrite import concat, rewrite, union_search
 # rules allow documents only, so "what's my name?" would be refused). rag.py is unchanged,
 # so the Phase 4 golden-set results stay comparable.
 DOC_RULES = ("Answer using the documents above and what you know about the user.\n"
-             "- For questions about the user (name, work, city, projects), use <about_user>.\n"
+             "- For questions about the user (name, work, city, projects), use <about_user>. "
+             "Facts from <about_user> need NO citation: never cite a document for them.\n"
              "- After every fact taken from a document, cite its number in square brackets, like [1].\n"
              "- Never use your own knowledge for facts about the documents' subjects.\n"
              "- If neither the documents nor what you know about the user contain the answer, reply "
@@ -42,25 +43,53 @@ def search(previous: list, message: str) -> list:
     ('hilly areas') back to the old one. 'union' hedges: best of raw and concat in turn."""
     mode = getattr(config, "FOLLOWUP_QUERY", "concat")
     if mode == "union":
-        return union_search(previous, message, config.TOP_K)
+        return union_search(previous, message, getattr(config, "UNION_K", config.TOP_K))
     query = (rewrite(previous, message) if mode == "rewrite"
              else concat(previous, message) if mode == "concat" else message)
     return retrieve.search(query, k=config.TOP_K)
 
 
-def docs_messages(system: str, turns: list, question: str, hits: list, about_user: str = "") -> list:
+def _docs_block(items: list) -> str:
+    """items: (source, page, text). Same visible [n] labels as rag.py's v2/v3."""
+    docs = "\n\n".join(f"<doc>\n[{i}] {src}, page {pg}\n{sanitize(t)}\n</doc>"
+                        for i, (src, pg, t) in enumerate(items, 1)) or "(no documents)"
+    return f"<documents>\n{docs}\n</documents>"
+
+
+def docs_messages(system: str, turns: list, question: str, hits: list, about_user: str = "",
+                  style: str = None) -> list:
     """History stays plain text (old documents are NOT resent); only THIS turn carries documents.
     What the user told us goes in the FINAL turn, next to the documents (7.3: with memory only in
     the system message, 'where do I work?' was refused despite memory saying Hyderabad)."""
+    style = style or getattr(config, "CHAT_DOC_STYLE", "v3")
     msgs = [{"role": "system", "content": system}]
+    if style == "v3":
+        # Phase 4's best prompt (7B + v3: 0 contradictions, citations 1.00 right document) relies
+        # on ONE worked example. 7.3's first chat version left it out and brought those problems back.
+        msgs += [{"role": "user", "content": f"{_docs_block(rag.EXAMPLE_DOCS)}\n\n"
+                                             f"Question: {rag.EXAMPLE_QUESTION}\n\n{DOC_RULES}"},
+                 {"role": "assistant", "content": rag.EXAMPLE_ANSWER}]
     for u, a in turns:
         msgs += [{"role": "user", "content": u}, {"role": "assistant", "content": a}]
-    docs = "\n\n".join(f"<doc>\n[{i}] {h.source}, page {h.page}\n{sanitize(h.text)}\n</doc>"
-                        for i, h in enumerate(hits, 1)) or "(no documents)"
     about = f"<about_user>\n{about_user}\n</about_user>\n\n" if about_user else ""
-    msgs.append({"role": "user",
-                 "content": f"<documents>\n{docs}\n</documents>\n\n{about}Question: {question}\n\n{DOC_RULES}"})
+    block = _docs_block([(h.source, h.page, h.text) for h in hits])
+    msgs.append({"role": "user", "content": f"{block}\n\n{about}Question: {question}\n\n{DOC_RULES}"})
     return msgs
+
+
+def build_turn(system: str, short: Memory, lt: LongTermMemory, previous_user: list, user: str,
+               docs_mode: bool, style: str = None, statements_skip_docs: bool = None) -> tuple:
+    """Everything that decides WHAT the model sees this turn: shared by chat.py and the
+    chat evaluation, so the evaluation measures exactly what you run. Returns (msgs, hits)."""
+    if statements_skip_docs is None:
+        statements_skip_docs = getattr(config, "CHAT_STATEMENTS_SKIP_DOCS", True)
+    if docs_mode and not (statements_skip_docs and not looks_like_question(user)):
+        hits = search(previous_user, user)
+        about = "\n".join(f"- [{i['date']}] {i['text']}" for i in lt.items)
+        return docs_messages(system, short.turns, user, hits, about_user=about, style=style), hits
+    # Statements ("I am Saurabh...") get a normal reply: no document search (7.3: the intro
+    # was answered "I don't know based on the provided documents").
+    return short.messages(system + lt.as_prompt(), user), []
 
 HELP = "Commands: /memory  /remember TEXT  /forget N  /forget all  /reset  /system [text]  /stats  /quit"
 
@@ -173,13 +202,7 @@ def main():
                 print(f"unknown command. {HELP}")
             continue
 
-        hits = []
-        if docs_mode:
-            hits = search(previous_user, user)
-            about = "\n".join(f"- [{i['date']}] {i['text']}" for i in lt.items)
-            msgs = docs_messages(system, short.turns, user, hits, about_user=about)
-        else:
-            msgs = short.messages(system + lt.as_prompt(), user)
+        msgs, hits = build_turn(system, short, lt, previous_user, user, docs_mode)
         expected = tokens.count_messages(msgs)          # counted BEFORE sending
         print("bot > ", end="", flush=True)
         try:
@@ -194,6 +217,10 @@ def main():
             cited = {int(n) for n in re.findall(r"\[(\d+)\]", text)}
             for i, h in enumerate(hits, 1):
                 print(f"   [{i}] {h.source}, page {h.page}{'  (cited)' if i in cited else ''}")
+            if getattr(config, "CITATION_CHECK", True):
+                about = "\n".join(i["text"] for i in lt.items)
+                for n, sent, why in citecheck.unsupported(text, [h.text for h in hits], about):
+                    print(f"   ! citation [{n}] looks unsupported ({why}): {sent[:80]!r}")
         if s["prompt_tokens"] != expected:
             print(f"   ! token count mismatch: predicted {expected}, Ollama read {s['prompt_tokens']}")
         for w in s["warnings"]:

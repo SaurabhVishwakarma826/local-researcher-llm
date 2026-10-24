@@ -47,6 +47,9 @@ def concat(previous: list, message: str, n: int = None) -> str:
 
 
 def union_search(previous: list, message: str, k: int) -> list:
+    # k = total chunks. Interleaving gives raw #1, concat #1, raw #2, concat #2 ... so with
+    # k=3 concat contributes only ONE chunk (7.3: the MRF safety section was concat's #2 and
+    # never reached the prompt). config.UNION_K = 4 takes two from each.
     """Hedge between two interpretations (7.3): search with the latest message ALONE (raw wins
     when the user switches topic) and with the joined messages (concat wins on vague
     follow-ups), then take the best of each in turn until k chunks. Live test: concat alone

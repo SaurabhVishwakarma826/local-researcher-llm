@@ -68,7 +68,7 @@ SWITCH_QUESTIONS = [
     (["Who counts as a bulk waste generator?", "and if they don't have space?"],
      "what are the RDF substitution targets?", "increasing substitution from 5% to 15%"),
 ]
-METHODS = ("raw", "concat-last", "concat-all", "rewrite", "union")
+METHODS = ("raw", "concat-last", "concat-all", "rewrite", "union", "union4")
 
 
 def _norm(s: str) -> str:
@@ -88,7 +88,8 @@ def queries(previous: list, msg: str) -> dict:
     k = config.TOP_K
     return {"raw": retrieve.search(msg, k=k), "concat-last": retrieve.search(concat(previous, msg, n=1), k=k),
             "concat-all": retrieve.search(concat(previous, msg), k=k), "rewrite": retrieve.search(rq, k=k),
-            "union": union_search(previous, msg, k), "_rewritten": rq, "_secs": secs}
+            "union": union_search(previous, msg, k), "union4": union_search(previous, msg, 4),
+            "_rewritten": rq, "_secs": secs}
 
 
 def score(qs: dict, evidence: str, totals: dict) -> str:
@@ -131,6 +132,7 @@ def main():
         secs.append(qs["_secs"])
         print(f"  after {previous[-1]!r}\n    {msg!r:<56} {score(qs, evidence, sw_q)}")
 
+    print("\n(union4 sends 4 chunks instead of 3: about 150 more prompt tokens per turn)")
     print(f"\n{'':<16}" + "".join(f"{m:>13}" for m in METHODS))
     print(f"  A same topic  " + "".join(f"{same[m]:>10}/{n_same}" for m in METHODS))
     print(f"  B after switch" + "".join(f"{switch[m]:>10}/{len(TOPIC_SWITCHES)}" for m in METHODS))

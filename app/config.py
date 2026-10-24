@@ -130,3 +130,11 @@ LONGTERM_DESIGN = "verbatim"   # 7.2 (7B): verbatim 4/5, atomic 3/5. Atomic's re
 # 15/15 vs model rewrite 14/15 (7.6 s/turn; it resolved "them" to an OLD topic). 2-PDF store.
 REWRITE_HISTORY_MESSAGES = 4
 FOLLOWUP_QUERY = "union"       # "concat" | "rewrite" | "raw"
+
+# Chat with documents (7.3). Provisional until 21_chat_eval.py decides.
+CHAT_DOC_STYLE = "v3"               # "v3" = Phase 4's worked example; "plain" = what you just ran
+CHAT_STATEMENTS_SKIP_DOCS = True    # "I am Saurabh..." gets a normal reply, no document search
+
+UNION_K = 4              # 7.3: union with 2 chunks from each search. Fixed "fire safety... for them"
+                         # (concat's #2 never reached the prompt with 3); 20/20 on 20_followups.
+CITATION_CHECK = True    # 7.3: 0/25 false alarms on known-good Phase 5 citations; warns only
