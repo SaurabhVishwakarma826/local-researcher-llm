@@ -289,7 +289,12 @@ def save(kind: str, label: str, split: str, summary: dict, rows: list, seconds: 
             "top_k": config.TOP_K, "n_chunks": store.collection().count(),
             "llm": config.LLM_MODEL, "prompt_style": getattr(config, "RAG_PROMPT_STYLE", None),
             "retrieval_mode": getattr(config, "RETRIEVAL_MODE", "dense"),
-            "reranker": getattr(config, "RERANKER", None)}
+            "reranker": getattr(config, "RERANKER", None),
+            # What is IN the store (8.3: vision ingestion added 21 chunks, and compare could not
+            # see it, so it blamed the one recorded difference, the llm, which retrieval never uses).
+            "index_version": getattr(config, "INDEX_VERSION", 1),
+            "vision_ingest": bool(getattr(config, "VISION_INGEST", False)),
+            "vision_model": getattr(config, "VISION_MODEL", None) if getattr(config, "VISION_INGEST", False) else None}
     base.update(cfg or {})
     payload = {"timestamp": stamp, "kind": kind, "label": label, "split": split,
                "seconds": round(seconds, 1), "config": base, "summary": summary, "per_question": rows}
@@ -363,8 +368,14 @@ def compare(ref_a: str, ref_b: str, split: str):
     # One variable at a time: if several settings differ, the comparison cannot say which
     # one caused the change (6.2: a run labelled 'v1_7b' was really v3 + 7B).
     ignore = {"n_chunks", "rescored_from"}
+    if A["kind"] == "retrieval":
+        ignore |= {"llm", "prompt_style"}          # retrieval never uses them (8.3)
     diffs = sorted(k for k in set(A["config"]) | set(B["config"])
                    if k not in ignore and A["config"].get(k) != B["config"].get(k))
+    na, nb = A["config"].get("n_chunks"), B["config"].get("n_chunks")
+    if na != nb:
+        print(f"Note: the store had {na} chunks in A and {nb} in B: the documents or the ingestion "
+              "pipeline differ (settings missing from older runs show as None).\n")
     if len(diffs) > 1:
         print(f"!! WARNING: these runs differ in {len(diffs)} settings: "
               + ", ".join(f"{k} ({A['config'].get(k)} -> {B['config'].get(k)})" for k in diffs))

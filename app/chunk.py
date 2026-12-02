@@ -31,6 +31,7 @@ class Chunk:
     heading: str
     text: str           # heading line + body: what gets embedded and shown to Qwen
     n_tokens: int
+    origin: str = "text"   # "text" | "vlm-page" (transcribed scan) | "vlm-figure" (8.3)
 
 
 SENT_END = re.compile(r"(?<=[.!?])\s+(?=[A-Z(\"“])")
@@ -226,8 +227,26 @@ def chunk_pages(pages, limit: int = None) -> list:
         for i, (head, body) in enumerate(pieces):
             text = f"{head}\n{body}" if head else body
             chunks.append(Chunk(id=f"{p.source}#p{p.page}-c{i}", source=p.source, page=p.page,
-                                heading=head, text=text, n_tokens=tokens.count_text(text)))
+                                heading=head, text=text, n_tokens=tokens.count_text(text),
+                                origin=getattr(p, "origin", "text")))
     return chunks
+
+
+def figure_chunks(figures, limit: int = None) -> list:
+    """Each figure is its OWN chunk (8.3), headed by its caption, and labelled as a machine
+    description so nobody mistakes it for the document's own text. Mixed into the page text,
+    a description would be split across chunks and lose its heading."""
+    limit = limit or config.CHUNK_MAX_TOKENS
+    out = []
+    for f in figures:
+        head = f.caption or f"Figure on page {f.page}"
+        body = f"[Figure description, written by a vision model]\n{f.text}"
+        for j, piece in enumerate(_split_long(body, limit - tokens.count_text(head) - 5)):
+            text = f"{head}\n{piece}"
+            out.append(Chunk(id=f"{f.source}#p{f.page}-fig{f.index}" + (f"-{j}" if j else ""),
+                             source=f.source, page=f.page, heading=head, text=text,
+                             n_tokens=tokens.count_text(text), origin="vlm-figure"))
+    return out
 
 
 if __name__ == "__main__":

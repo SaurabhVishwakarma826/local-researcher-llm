@@ -9,6 +9,8 @@ Every rule here comes from a measurement in 10_ingest.py (3.1):
   5. Real tables are extracted as markdown              (payslip: plain text loses the columns)
   6. Fake tables are rejected                           (page 1 layout: empty cells; resume: paragraph cells)
   7. All text goes through sanitize()                   (1.3: fake control markers)
+  8. Phase 8.3 (config.VISION_INGEST): pages with no text layer are TRANSCRIBED and large
+     figures DESCRIBED by the vision model (app/vision_ingest.py), cached on disk.
 
 Usage from the project root:
     python -m app.ingest                          # every PDF in config.DOCS_DIR
@@ -37,6 +39,16 @@ class Page:
     page: int           # 1-based, as in a PDF viewer
     text: str           # cleaned body text, then any tables as markdown
     n_tables: int
+    origin: str = "text"   # "text" = the PDF's own text layer; "vlm-page" = transcribed (8.3)
+
+
+@dataclass
+class Figure:
+    source: str
+    page: int
+    index: int          # 1, 2, ... on that page
+    caption: str        # "Figure 1: ..." if one sits near the image, else ""
+    text: str           # the vision model's description
 
 
 @dataclass
@@ -48,6 +60,12 @@ class Report:
     tables_kept: int = 0
     tables_rejected: int = 0
     furniture: list = field(default_factory=list)
+    transcribed_pages: list = field(default_factory=list)   # (page, ocr_agreement or None)
+    figures: list = field(default_factory=list)             # Figure objects
+    figures_skipped: int = 0                                 # photos/logos (classified by the model)
+    figure_notes: list = field(default_factory=list)         # (page, index, note): what code removed
+    vision_seconds: float = 0.0
+    vision_cached: int = 0
 
 
 # ---------------------------------------------------------------------------
@@ -198,14 +216,39 @@ def ingest_pdf(path) -> tuple:
     furniture = find_furniture(doc)
     report.furniture = sorted(furniture)
 
+    vision = getattr(config, "VISION_INGEST", False)
+    if vision:
+        from app import vision_ingest
     pages = []
     for i, page in enumerate(doc, 1):
         result = extract_page(page, furniture, report)
         if result is None:
-            report.skipped_pages.append(i)
+            if not vision:
+                report.skipped_pages.append(i)
+                continue
+            t = vision_ingest.transcribe_page(page)                 # a scan: read it with the VLM
+            report.vision_seconds += 0 if t["cached"] else t["seconds"]
+            report.vision_cached += t["cached"]
+            text = clean_text(t["text"]) if t["text"] else ""
+            if len(text) < config.MIN_PAGE_CHARS:
+                report.skipped_pages.append(i)
+                continue
+            report.transcribed_pages.append((i, t["ocr_agreement"]))
+            pages.append(Page(source=path.name, page=i, text=text, n_tables=0, origin="vlm-page"))
             continue
         text, n_tables = result
         pages.append(Page(source=path.name, page=i, text=text, n_tables=n_tables))
+        if vision:
+            for n, rect in enumerate(vision_ingest.find_figures(page), 1):
+                f = vision_ingest.describe_figure(page, rect)
+                report.vision_seconds += 0 if f["cached"] else f["seconds"]
+                report.vision_cached += f["cached"]
+                report.figure_notes += [(i, n, note) for note in f.get("notes", [])]
+                if f["skipped"] or not f["text"]:
+                    report.figures_skipped += 1
+                    continue
+                report.figures.append(Figure(source=path.name, page=i, index=n,
+                                             caption=sanitize(f["caption"]), text=sanitize(f["text"])))
     report.pages_kept = len(pages)
     doc.close()
     return pages, report
@@ -227,7 +270,17 @@ def print_report(r: Report):
           f"tables kept {r.tables_kept}, rejected {r.tables_rejected}")
     if r.skipped_pages:
         print(f"  ! SKIPPED {len(r.skipped_pages)} page(s) with no text layer "
-              f"(scanned? needs OCR): {r.skipped_pages[:20]}")
+              f"(scanned? set VISION_INGEST = True): {r.skipped_pages[:20]}")
+    for pno, agree in r.transcribed_pages:
+        a = "OCR audit not installed" if agree is None else f"OCR agrees on {agree:.0%} of words"
+        warn = "   ! LOW: check this page" if agree is not None and agree < 0.7 else ""
+        print(f"  page {pno}: TRANSCRIBED by the vision model ({a}){warn}")
+    if r.figures or r.figures_skipped:
+        print(f"  figures described: {len(r.figures)}   skipped (photo/logo): {r.figures_skipped}")
+    for pno, n, note in r.figure_notes:
+        print(f"    page {pno} figure {n}: {note}")
+    if r.vision_seconds or r.vision_cached:
+        print(f"  vision model: {r.vision_seconds:.0f}s of new calls, {r.vision_cached} result(s) from cache")
     if r.pages_kept == 0:
         print("  ! NOTHING from this file will be searchable.")
     for f in r.furniture:

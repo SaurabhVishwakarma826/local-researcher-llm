@@ -5,7 +5,9 @@ Everything else (RAG, agents, API) calls these two functions, so settings
 from config.py are applied everywhere and every call is measured.
 """
 
+import base64
 import json
+from pathlib import Path
 
 import requests
 
@@ -54,9 +56,16 @@ def _stats(d: dict) -> dict:
     return s
 
 
-def _body(messages, sampling, num_predict, stream, fmt=None) -> dict:
+def image_b64(image) -> str:
+    """Path or raw bytes -> the base64 string Ollama expects in a message's "images" list
+    (Phase 8): {"role": "user", "content": "...", "images": [image_b64("fig.png")]}."""
+    data = image if isinstance(image, (bytes, bytearray)) else Path(image).read_bytes()
+    return base64.b64encode(data).decode("ascii")
+
+
+def _body(messages, sampling, num_predict, stream, fmt=None, model=None) -> dict:
     body = {
-        "model": config.LLM_MODEL,
+        "model": model or config.LLM_MODEL,
         "messages": messages,
         "stream": stream,
         "keep_alive": config.KEEP_ALIVE,
@@ -67,11 +76,12 @@ def _body(messages, sampling, num_predict, stream, fmt=None) -> dict:
     return body
 
 
-def chat(messages, sampling=None, fmt=None, num_predict=None):
+def chat(messages, sampling=None, fmt=None, num_predict=None, model=None):
     """One complete answer. fmt can be a JSON schema to force the output shape.
+    model overrides config.LLM_MODEL (Phase 8: config.VISION_MODEL for image questions).
     Returns (text, stats)."""
     r = requests.post(f"{config.OLLAMA_HOST}/api/chat",
-                      json=_body(messages, sampling, num_predict, False, fmt), timeout=1800)
+                      json=_body(messages, sampling, num_predict, False, fmt, model), timeout=1800)
     r.raise_for_status()
     d = r.json()
     return d["message"]["content"], _stats(d)

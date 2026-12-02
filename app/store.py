@@ -28,7 +28,7 @@ import chromadb
 from chromadb.config import Settings
 
 from app import config, embed
-from app.chunk import chunk_pages
+from app.chunk import chunk_pages, figure_chunks
 from app.ingest import ingest_pdf, print_report
 
 
@@ -79,7 +79,7 @@ def index_file(path, force: bool = False) -> dict:
 
     t0 = time.time()
     pages, report = ingest_pdf(path)
-    chunks = chunk_pages(pages)
+    chunks = chunk_pages(pages) + figure_chunks(report.figures)
     remove_file(path.name)                 # never leave stale chunks from an older version
     if chunks:
         vecs = embed.embed_documents([c.text for c in chunks])
@@ -88,7 +88,7 @@ def index_file(path, force: bool = False) -> dict:
             embeddings=vecs.tolist(),
             documents=[c.text for c in chunks],
             metadatas=[{"source": c.source, "page": c.page, "heading": c.heading,
-                        "n_tokens": c.n_tokens, "file_hash": h} for c in chunks],
+                        "n_tokens": c.n_tokens, "file_hash": h, "origin": c.origin} for c in chunks],
         )
     return {"source": path.name, "status": "indexed", "chunks": len(chunks),
             "seconds": time.time() - t0, "report": report}

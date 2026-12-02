@@ -95,7 +95,7 @@ RERANKERS = {
 
 # Bump this whenever ingest.py or chunk.py changes, so the store re-indexes automatically.
 # 1 = up to Phase 5.1; 2 = line-level table exclusion + captions as table headings (5.2)
-INDEX_VERSION = 2
+INDEX_VERSION = 3
 
 # Agent (6.2)
 AGENT_MAX_STEPS = 5           # model calls with tools before a forced final answer
@@ -135,6 +135,16 @@ FOLLOWUP_QUERY = "union"       # "concat" | "rewrite" | "raw"
 CHAT_DOC_STYLE = "v3"               # "v3" = Phase 4's worked example; "plain" = what you just ran
 CHAT_STATEMENTS_SKIP_DOCS = True    # "I am Saurabh..." gets a normal reply, no document search
 
-UNION_K = 4              # 7.3: union with 2 chunks from each search. Fixed "fire safety... for them"
-                         # (concat's #2 never reached the prompt with 3); 20/20 on 20_followups.
+INDEX_VERSION = 4   # 8.3b: figures as structured output; photos skipped; prompt echoes and
+                    # numbers OCR can't see are dropped (audit: 4/12 descriptions had errors)
+                    
 CITATION_CHECK = True    # 7.3: 0/25 false alarms on known-good Phase 5 citations; warns only
+
+# Phase 8: vision-language model (pull with: ollama pull qwen2.5vl:3b)
+VISION_MODEL = "qwen2.5vl:3b"
+
+# Phase 8.3: multimodal ingestion. Scans are transcribed, figures described, by VISION_MODEL.
+VISION_INGEST = True
+VISION_CACHE_DIR = "data/vision_cache"   # every VLM result, so re-indexing costs seconds, not ~20 min
+VISION_PAGE_WIDTH = 896                  # 8.1: readable; wider costs >2x tokens for nothing
+VISION_MIN_FIGURE_SHARE = 0.03           # images under 3% of the page are logos/icons: skipped
